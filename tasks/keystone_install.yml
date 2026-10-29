@@ -25,16 +25,6 @@
   when:
     - ansible_facts['pkg_mgr'] == 'dnf'
 
-- name: Create system links
-  ansible.builtin.file:
-    src: "{{ item.src }}"
-    dest: "{{ item.dest }}"
-    state: "link"
-  with_items:
-    - { src: "/var/log/httpd", dest: "/var/log/apache2" }
-  when:
-    - ansible_facts['pkg_mgr'] == 'dnf'
-
 - name: Add shibboleth repo
   ansible.builtin.yum_repository:
     name: "shibboleth"
