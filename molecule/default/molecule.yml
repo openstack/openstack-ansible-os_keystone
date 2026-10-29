@@ -1,0 +1,58 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: docker
+
+platforms:
+  - name: "infra-${MOLECULE_SCENARIO_NAME}"
+    image: "${DOCKER_REGISTRY:-quay.io/gotmax23}/${DOCKER_IMAGE_TAG:-debian-systemd:trixie}"
+    command: ${DOCKER_COMMAND:-""}
+    pre_build_image: true
+    privileged: true
+    groups:
+      - shared_infra_all
+      - memcached_all
+  - name: "keystone-${MOLECULE_SCENARIO_NAME}-1"
+    <<: &host_config
+      image: "${DOCKER_REGISTRY:-quay.io/gotmax23}/${DOCKER_IMAGE_TAG:-debian-systemd:trixie}"
+      command: ${DOCKER_COMMAND:-""}
+      pre_build_image: true
+      privileged: true
+      groups:
+        - keystone_all
+  - name: "keystone-${MOLECULE_SCENARIO_NAME}-2"
+    <<: *host_config
+
+provisioner:
+  name: ansible
+  lint:
+    name: ansible-lint
+  inventory:
+    links:
+      group_vars: ../../tests/group_vars/
+  playbooks:
+    prepare: ../../tests/prepare.yml
+    converge: ../../tests/test.yml
+    side_effect: ../../tests/side_effect.yml
+    verify: ../../tests/verify.yml
+  config_options:
+    defaults:
+      inject_facts_as_vars: false
+      roles_path: "${MOLECULE_PROJECT_DIRECTORY}/tests/roles:~/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles"
+
+scenario:
+  name: default
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - side_effect
+    - destroy

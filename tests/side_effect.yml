@@ -1,0 +1,116 @@
+---
+# Copyright 2026, Cleura AB
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Test Fernet and Credential key rotation scripts and keystone_rotate_keys
+  hosts: keystone_all
+  gather_facts: true
+  vars:
+    _keystone_bin: "/openstack/venvs/keystone-{{ venv_tag | default('untagged') }}/bin"
+    keystone_rotate_keys: true
+  tasks:
+    - name: Execute Fernet and Credential key rotation scripts on primary Keystone node
+      ansible.builtin.command: "{{ item }}"
+      changed_when: true
+      loop:
+        - /opt/keystone-fernet-rotate.sh
+        - /opt/keystone-credential-rotate.sh
+      when:
+        - inventory_hostname == groups['keystone_all'] | first
+
+    - name: Check rotated Fernet and Credential key 2 exist on all Keystone nodes
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/keystone/fernet-keys/2
+        - /etc/keystone/credential-keys/2
+      register: _rotated_script_keys
+
+    - name: Assert rotated key 2 is present on all Keystone nodes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+      loop: "{{ _rotated_script_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Rotate and distribute Fernet keys via keystone_rotate_keys
+      ansible.builtin.include_role:
+        name: os_keystone
+        tasks_from: keystone_fernet.yml
+
+    - name: Rotate and distribute Credential keys via keystone_rotate_keys
+      ansible.builtin.include_role:
+        name: os_keystone
+        tasks_from: keystone_credential.yml
+
+    - name: Check rotated Fernet and Credential key 3 exist on all Keystone nodes
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/keystone/fernet-keys/3
+        - /etc/keystone/credential-keys/3
+      register: _rotated_role_keys
+
+    - name: Assert rotated key 3 is present on all Keystone nodes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+      loop: "{{ _rotated_role_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read rotated Fernet key 3 from each node
+      ansible.builtin.slurp:
+        src: /etc/keystone/fernet-keys/3
+      register: _rotated_key_content
+
+    - name: Assert rotated Fernet key 3 content matches primary node across cluster
+      ansible.builtin.assert:
+        that:
+          - _rotated_key_content.content == hostvars[groups['keystone_all'][0]]['_rotated_key_content']['content']
+
+    - name: Issue a new token after key rotation on primary node
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:5000/v3/auth/tokens"
+        method: POST
+        status_code: 201
+        body_format: json
+        body:
+          auth:
+            identity:
+              methods:
+                - password
+              password:
+                user:
+                  name: molecule-user
+                  domain:
+                    id: default
+                  password: molecule_user_secret
+            scope:
+              project:
+                name: molecule-project
+                domain:
+                  id: default
+      register: _post_rotate_token
+      when: inventory_hostname == groups['keystone_all'][0]
+
+    - name: Validate new token across all Keystone nodes
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:5000/v3/auth/tokens"
+        method: GET
+        status_code: 200
+        headers:
+          X-Auth-Token: "{{ hostvars[groups['keystone_all'][0]]['_post_rotate_token']['x_subject_token'] }}"
+          X-Subject-Token: "{{ hostvars[groups['keystone_all'][0]]['_post_rotate_token']['x_subject_token'] }}"

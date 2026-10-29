@@ -17,6 +17,7 @@
     templates:
       - check-requirements
       - openstack-ansible-linters-jobs
+      - openstack-ansible-molecule
       - openstack-ansible-deploy-aio_metal-jobs
       - openstack-ansible-deploy-aio_distro_metal-jobs
       - openstack-ansible-deploy-infra_lxc-jobs

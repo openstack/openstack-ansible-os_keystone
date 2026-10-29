@@ -1,0 +1,54 @@
+---
+collections:
+  - name: ansible.mariadb
+    source: https://github.com/ansible-collections/ansible.mariadb
+    type: git
+  - name: community.crypto
+    source: https://github.com/ansible-collections/community.crypto
+    type: git
+  - name: community.general
+    source: https://github.com/ansible-collections/community.general
+    type: git
+  - name: openstack.config_template
+    source: https://opendev.org/openstack/ansible-config_template
+    type: git
+  - name: openstack.cloud
+    source: https://opendev.org/openstack/ansible-collections-openstack
+    type: git
+  - name: openstack.osa
+    source: https://opendev.org/openstack/openstack-ansible-plugins
+    type: git
+
+roles:
+  - name: apt_package_pinning
+    src: https://opendev.org/openstack/openstack-ansible-apt_package_pinning
+    scm: git
+    version: master
+  - name: httpd
+    src: https://opendev.org/openstack/ansible-role-httpd
+    scm: git
+    version: master
+  - name: openstack_openrc
+    src: https://opendev.org/openstack/openstack-ansible-openstack_openrc
+    scm: git
+    version: master
+  - name: pki
+    src: https://opendev.org/openstack/ansible-role-pki
+    scm: git
+    version: master
+  - name: haproxy_server
+    src: https://opendev.org/openstack/openstack-ansible-haproxy_server
+    scm: git
+    version: master
+  - name: python_venv_build
+    src: https://opendev.org/openstack/ansible-role-python_venv_build
+    scm: git
+    version: master
+  - name: systemd_service
+    src: https://opendev.org/openstack/ansible-role-systemd_service
+    scm: git
+    version: master
+  - name: uwsgi
+    src: https://opendev.org/openstack/ansible-role-uwsgi
+    scm: git
+    version: master
