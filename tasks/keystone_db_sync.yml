@@ -59,7 +59,9 @@
   until: _stop is success
   retries: 5
   delay: 2
-  with_items: "{{ keystone_service_exists.results }}"
+  loop: "{{ keystone_service_exists.results }}"
+  loop_control:
+    label: "{{ item.name }}"
   when:
     - "(ansible_local['openstack_ansible']['keystone']['need_db_expand'] | bool)"
     - item.status['LoadState'] == 'loaded'
