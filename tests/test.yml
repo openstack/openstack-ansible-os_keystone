@@ -1,5 +1,5 @@
 ---
-# Copyright 2015, Rackspace US, Inc.
+# Copyright 2026, Cleura AB
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,26 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Prepare the user ssh keys
-- import_playbook: common/test-prepare-keys.yml
+- name: Set localhost variables for openstack.osa.keystone playbook
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Set resolvconf_enabled fact on localhost
+      ansible.builtin.set_fact:
+        resolvconf_enabled: false
 
-# Prepare the host
-- import_playbook: common/test-prepare-host.yml
-
-# Prepare the containers
-- import_playbook: common/test-prepare-containers.yml
-
-# Install haproxy
-- import_playbook: common/test-install-haproxy.yml
-
-# Install RabbitMQ/MariaDB
-- import_playbook: common/test-install-infra.yml
-
-# Install Keystone
-- import_playbook: common/test-install-keystone.yml
-
-# Install and execute Tempest
-- import_playbook: common/test-install-tempest.yml
-
-# Test Keystone
-- import_playbook: test-keystone-functional.yml
+- name: Import openstack.osa.keystone playbook
+  ansible.builtin.import_playbook: openstack.osa.keystone
+  vars:
+    openstack_service_setup_host: "{{ groups['keystone_all'][0] }}"

@@ -1,0 +1,56 @@
+---
+# Copyright 2026, Cleura AB
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+keystone_auth_methods: "password,token,application_credential,openid"
+keystone_sp:
+  apache_mod: mod_auth_openidc
+  trusted_idp_list:
+    - name: "keycloack-oidc-idp"
+      oidc_provider_metadata_url: "https://idp-federation:8443/.well-known/openid-configuration"
+      oidc_auth_verify_jwks_uri: "https://idp-federation:8443/.well-known/jwks.json"
+      oidc_client_id: "keystone"
+      oidc_client_secret: "keystone-oidc-secret"
+      oidc_crypto_passphrase: "very-secret-passphrase-for-molecule-test"
+      oidc_redirect_path: "/oidc_redirect"
+      entity_ids:
+        - "https://idp-federation:8443"
+      federated_identities:
+        - domain: default
+          project: fedproject
+          group: fedgroup
+          role: member
+      protocols:
+        - name: openid
+          mapping:
+            name: keycloack-oidc-idp-openid-mapping
+            rules:
+              - remote:
+                  - type: OIDC_CLAIM_sub
+                local:
+                  - group:
+                      name: fedgroup
+                      domain:
+                        id: default
+                    user:
+                      name: "{0}"
+              - remote:
+                  - type: OIDC-sub
+                local:
+                  - group:
+                      name: fedgroup
+                      domain:
+                        id: default
+                    user:
+                      name: "{0}"

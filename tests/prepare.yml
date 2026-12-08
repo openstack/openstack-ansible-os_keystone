@@ -1,0 +1,269 @@
+---
+# Copyright 2026, Cleura AB
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Prepare base container environment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts['os_family'] | lower == 'debian'
+
+    - name: Install base packages
+      vars:
+        _base_packages_mapping:
+          redhat:
+            - ca-certificates
+            - iproute
+            - openssh-server
+            - python3-cryptography
+          debian:
+            - ca-certificates
+            - iproute2
+            - openssh-server
+            - python3-cryptography
+      ansible.builtin.package:
+        name: '{{ _base_packages_mapping[ansible_facts["os_family"] | lower] }}'
+        state: present
+
+    - name: Workaround host AppArmor unix_chkpwd denials in nested containers
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/sshd
+        insertbefore: "^account"
+        line: "account sufficient pam_permit.so"
+        state: present
+
+    - name: Gather network facts after iproute2 installation
+      ansible.builtin.setup:
+        gather_subset:
+          - network
+
+    - name: Populate /etc/hosts with all inventory hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: "\\s+{{ item }}$"
+        line: "{{ hostvars[item]['ansible_facts']['default_ipv4']['address'] }} {{ item }}"
+        state: present
+        unsafe_writes: true
+      loop: "{{ groups['all'] }}"
+
+- name: Prepare MariaDB and Memcached on infrastructure node
+  hosts: shared_infra_all
+  gather_facts: false
+  tasks:
+    - name: Install MariaDB and Memcached packages
+      ansible.builtin.package:
+        name:
+          - mariadb-server
+          - memcached
+          - "{{ (ansible_facts['os_family'] | lower == 'redhat') | ternary('python3-PyMySQL', 'python3-pymysql') }}"
+        state: present
+
+    - name: Configure MariaDB to bind on all interfaces
+      vars:
+        _maridb_config_path:
+          redhat: /etc/my.cnf.d/99-bind.cnf
+          debian: /etc/mysql/mariadb.conf.d/99-bind.cnf
+      ansible.builtin.copy:
+        dest: "{{ _maridb_config_path[ansible_facts['os_family'] | lower] }}"
+        content: |
+          [mysqld]
+          bind-address = 0.0.0.0
+        mode: "0644"
+
+    - name: Remove loopback listeners from Memcached (Debian/Ubuntu)
+      ansible.builtin.lineinfile:
+        path: /etc/memcached.conf
+        regexp: "^-l (127\\.0\\.0\\.1|::1)"
+        state: absent
+      when: ansible_facts['os_family'] | lower == 'debian'
+
+    - name: Configure Memcached to listen on all interfaces (Debian/Ubuntu)
+      ansible.builtin.lineinfile:
+        path: /etc/memcached.conf
+        regexp: "^-l "
+        line: "-l 0.0.0.0"
+      when: ansible_facts['os_family'] | lower == 'debian'
+
+    - name: Configure Memcached to listen on all interfaces (RedHat/Rocky)
+      ansible.builtin.lineinfile:
+        path: /etc/sysconfig/memcached
+        regexp: "^OPTIONS="
+        line: 'OPTIONS="-l 0.0.0.0"'
+      when: ansible_facts['os_family'] | lower == 'redhat'
+
+    - name: Restart services
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: restarted
+        enabled: true
+      loop:
+        - mariadb
+        - memcached
+
+    - name: Allow root TCP connections to MariaDB for db_setup
+      vars:
+        mariadb_socket:
+          redhat: /var/lib/mysql/mysql.sock
+          debian: /run/mysqld/mysqld.sock
+      ansible.mariadb.mariadb_user:
+        name: root
+        host: "%"
+        password: ""
+        priv: "*.*:ALL,GRANT"
+        login_unix_socket: "{{ mariadb_socket[ansible_facts['os_family'] | lower] }}"
+        state: present
+
+- name: Install Python database, cache, and OpenStack SDK packages on Keystone nodes
+  hosts: keystone_all
+  gather_facts: false
+  tasks:
+    - name: Install Python database, cache, and OpenStack SDK packages
+      ansible.builtin.package:
+        name:
+          - python3-memcache
+          - python3-openstackclient
+          - python3-openstacksdk
+          - python3-pymemcache
+          - python3-pymysql
+        state: present
+      when: install_method | default('source') == 'distro'
+
+- name: Prepare mock OIDC Identity Provider
+  hosts: idp
+  gather_facts: true
+  tasks:
+    - name: Create IdP directory
+      ansible.builtin.file:
+        path: /opt/idp
+        state: directory
+        mode: "0755"
+
+    - name: Install IdP prerequisite packages
+      vars:
+        _idp_packages_mapping:
+          redhat:
+            - python3-packaging
+            - python3-pip
+          debian:
+            - python3-packaging
+            - python3-pip
+            - python3-venv
+      ansible.builtin.package:
+        name: "{{ _idp_packages_mapping[ansible_facts['os_family'] | lower] }}"
+        state: present
+
+    - name: Create IdP virtualenv and install Python dependencies
+      ansible.builtin.pip:
+        name:
+          - cryptography
+          - pyjwt
+        virtualenv: /opt/idp/venv
+        virtualenv_command: "/usr/bin/python3 -m venv"
+
+    - name: Create and install IdP TLS certificates using pki role
+      ansible.builtin.include_role:
+        name: pki
+      vars:
+        pki_setup_host: "{{ groups['idp'] | first }}"
+        pki_dir: "/etc/pki/idp"
+        pki_authorities:
+          - name: "MockIdPRoot"
+            cn: "Mock IdP Root CA"
+            country_name: "SE"
+            state_or_province_name: "Stockholm"
+            organization_name: "OpenStack-Ansible"
+            organizational_unit_name: "Keystone Molecule"
+            key_usage:
+              - digitalSignature
+              - cRLSign
+              - keyCertSign
+            ttl: "365d"
+            provider: selfsigned
+            basic_constraints: "CA:TRUE"
+        pki_install_ca:
+          - name: "MockIdPRoot"
+        pki_certificates:
+          - name: "{{ inventory_hostname }}"
+            cn: "{{ inventory_hostname }}"
+            san:
+              dns:
+                - "{{ inventory_hostname }}"
+              ip:
+                - "{{ ansible_facts['default_ipv4']['address'] }}"
+            signed_by: MockIdPRoot
+            provider: ownca
+        pki_install_certificates:
+          - name: "{{ inventory_hostname }}"
+            type: certificate_chain
+            dest: /opt/idp/tls.crt
+          - name: "{{ inventory_hostname }}"
+            type: private_key
+            dest: /opt/idp/tls.key
+
+    - name: Install IdP Root CA on Keystone nodes
+      ansible.builtin.include_role:
+        name: pki
+        tasks_from: main_ca_install.yml
+        apply:
+          delegate_to: "{{ item }}"
+      vars:
+        pki_setup_host: "{{ groups['idp'] | first }}"
+        pki_dir: "/etc/pki/idp"
+        pki_create_ca: false
+        pki_install_ca:
+          - name: "MockIdPRoot"
+      loop: "{{ groups['keystone_all'] }}"
+
+    - name: Deploy mock OIDC/JWKS server script
+      ansible.builtin.copy:
+        src: ./files/idp_mock.py
+        dest: /opt/idp/server.py
+        mode: "0755"
+
+    - name: Create systemd unit for mock OIDC IdP
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mock-oidc-idp.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Mock OIDC Identity Provider
+          After=network.target
+
+          [Service]
+          ExecStart=/opt/idp/venv/bin/python /opt/idp/server.py
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start and enable mock OIDC IdP service
+      ansible.builtin.systemd:
+        name: mock-oidc-idp
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Wait for mock OIDC IdP discovery endpoint
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}:8443/.well-known/openid-configuration"
+        validate_certs: false
+        status_code: 200
+      register: _idp_wait
+      until: _idp_wait is success
+      retries: 10
+      delay: 1

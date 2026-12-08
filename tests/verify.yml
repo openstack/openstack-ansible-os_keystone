@@ -1,0 +1,250 @@
+---
+# Copyright 2026, Cleura AB
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Verify Keystone deployment
+  hosts: keystone_all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert Apache and keystone-wsgi-public services are running
+      vars:
+        _httpd_service:
+          redhat: httpd.service
+          debian: apache2.service
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services[_httpd_service[ansible_facts.os_family | lower]].state == 'running'
+          - ansible_facts.services['keystone-wsgi-public.service'].state == 'running'
+      when:
+        - "'uwsgi' not in group_names"
+
+    - name: Assert Apache is absent while keystone-wsgi-public service is running on uwsgi nodes
+      vars:
+        _httpd_service:
+          redhat: httpd.service
+          debian: apache2.service
+      ansible.builtin.assert:
+        that:
+          - _httpd_service[ansible_facts.os_family | lower] not in ansible_facts.services
+          - ansible_facts.services['keystone-wsgi-public.service'].state == 'running'
+      when:
+        - "'uwsgi' in group_names"
+
+    - name: Verify Keystone v3 API responds on each node
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:5000/v3"
+        method: GET
+        status_code: 200
+
+    - name: Verify bootstrapped Keystone resources and create a test user
+      when: inventory_hostname == groups['keystone_all'] | first
+      vars:
+        ansible_python_interpreter: "/openstack/venvs/keystone-{{ venv_tag | default('untagged') }}/bin/python"
+      block:
+        - name: Check for expected default admin user
+          openstack.cloud.identity_user_info:
+            cloud: default
+            name: admin
+            domain: default
+            interface: admin
+          register: _admin_user_info
+
+        - name: Check for expected default projects (admin and service)
+          openstack.cloud.project_info:
+            cloud: default
+            domain: default
+            interface: admin
+          register: _default_projects_info
+
+        - name: Check for expected identity service in catalog
+          openstack.cloud.catalog_service_info:
+            cloud: default
+            name: keystone
+            interface: admin
+          register: _keystone_service_info
+
+        - name: Assert bootstrapped user, projects, and identity service exist
+          ansible.builtin.assert:
+            that:
+              - _admin_user_info.users | length == 1
+              - "'admin' in (_default_projects_info.projects | map(attribute='name') | list)"
+              - "'service' in (_default_projects_info.projects | map(attribute='name') | list)"
+              - _keystone_service_info.services | length == 1
+              - _keystone_service_info.services[0].type == 'identity'
+
+        - name: Ensure test project exists
+          openstack.cloud.project:
+            cloud: default
+            state: present
+            name: molecule-project
+            domain_id: default
+            interface: admin
+
+        - name: Ensure member role exists
+          openstack.cloud.identity_role:
+            cloud: default
+            state: present
+            name: member
+            interface: admin
+
+        - name: Ensure test user exists
+          openstack.cloud.identity_user:
+            cloud: default
+            state: present
+            name: molecule-user
+            password: molecule_user_secret
+            default_project: molecule-project
+            domain: default
+            interface: admin
+
+        - name: Assign member role to test user on test project
+          openstack.cloud.role_assignment:
+            cloud: default
+            state: present
+            user: molecule-user
+            project: molecule-project
+            role: member
+            interface: admin
+
+    - name: Authenticate as molecule-user against each Keystone node
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:5000/v3/auth/tokens"
+        method: POST
+        status_code: 201
+        body_format: json
+        body:
+          auth:
+            identity:
+              methods:
+                - password
+              password:
+                user:
+                  name: molecule-user
+                  domain:
+                    id: default
+                  password: molecule_user_secret
+            scope:
+              project:
+                name: molecule-project
+                domain:
+                  id: default
+      register: _user_token_auth
+
+    - name: Validate token issued on primary node across all Keystone nodes
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:5000/v3/auth/tokens"
+        method: GET
+        status_code: 200
+        headers:
+          X-Auth-Token: "{{ hostvars[groups['keystone_all'][0]]['_user_token_auth']['x_subject_token'] }}"
+          X-Subject-Token: "{{ hostvars[groups['keystone_all'][0]]['_user_token_auth']['x_subject_token'] }}"
+      register: _token_validation
+
+    - name: Assert validated token belongs to molecule-user and has identity catalog endpoints
+      vars:
+        _identity_catalog: "{{ _token_validation.json.token.catalog | selectattr('type', 'equalto', 'identity') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _token_validation.json.token.user.name == 'molecule-user'
+          - _token_validation.json.token.project.name == 'molecule-project'
+          - _identity_catalog.endpoints | map(attribute='interface') | sort == ['admin', 'internal', 'public']
+
+    - name: Verify Federation SP and IdP configuration and authentication
+      when:
+        - keystone_sp is defined
+        - keystone_sp | length > 0
+      block:
+        - name: Slurp Apache Keystone vhost configuration
+          vars:
+            _vhost_path: >-
+              {{
+                ('apache2.service' in ansible_facts.services) |
+                ternary('/etc/apache2/sites-enabled/openstack_keystone.conf', '/etc/httpd/conf.d/openstack_keystone.conf')
+              }}
+          ansible.builtin.slurp:
+            src: "{{ _vhost_path }}"
+          register: _apache_vhost_raw
+
+        - name: Slurp keystone.conf
+          ansible.builtin.slurp:
+            src: /etc/keystone/keystone.conf
+          register: _keystone_conf_raw
+
+        - name: Assert expected Apache OIDC and keystone.conf directives
+          vars:
+            _apache_vhost: "{{ _apache_vhost_raw.content | b64decode }}"
+            _keystone_conf: "{{ _keystone_conf_raw.content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - "'OIDCProviderMetadataURL https://idp-federation:8443/.well-known/openid-configuration' in _apache_vhost"
+              - "'OIDCOAuthVerifyJwksUri https://idp-federation:8443/.well-known/jwks.json' in _apache_vhost"
+              - "'OIDCClientID keystone' in _apache_vhost"
+              - "'OIDCCryptoPassphrase very-secret-passphrase-for-molecule-test' in _apache_vhost"
+              - "'/v3/OS-FEDERATION/identity_providers/keycloack-oidc-idp/protocols/openid/auth' in _apache_vhost"
+              - "'/v3/auth/OS-FEDERATION/websso/openid' in _apache_vhost"
+              - "'/v3/auth/OS-FEDERATION/identity_providers/keycloack-oidc-idp/protocols/openid/websso' in _apache_vhost"
+              - "'openid' in _keystone_conf"
+
+        - name: Issue a signed JWT from the mock OIDC IdP
+          ansible.builtin.uri:
+            url: "https://idp-federation:8443/issue?sub=federated-alice&email=alice@example.com"
+            method: GET
+            status_code: 200
+            return_content: true
+          register: _issued_jwt
+
+        - name: Authenticate to Keystone federation endpoint using Bearer JWT
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:5000/v3/OS-FEDERATION/identity_providers/keycloack-oidc-idp/protocols/openid/auth"
+            method: GET
+            status_code: 201
+            headers:
+              Authorization: "Bearer {{ _issued_jwt.json.access_token }}"
+          register: _fed_unscoped_auth
+
+        - name: Assert federated unscoped token contains expected identity and IdP
+          ansible.builtin.assert:
+            that:
+              - _fed_unscoped_auth.json.token.user.name == 'federated-alice'
+              - _fed_unscoped_auth.json.token.user['OS-FEDERATION'].identity_provider.id == 'keycloack-oidc-idp'
+              - _fed_unscoped_auth.json.token.user['OS-FEDERATION'].protocol.id == 'openid'
+
+        - name: Exchange federated unscoped token for a project-scoped token on fedproject
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:5000/v3/auth/tokens"
+            method: POST
+            status_code: 201
+            body_format: json
+            body:
+              auth:
+                identity:
+                  methods:
+                    - token
+                  token:
+                    id: "{{ _fed_unscoped_auth.x_subject_token }}"
+                scope:
+                  project:
+                    name: fedproject
+                    domain:
+                      id: default
+          register: _fed_scoped_auth
+
+        - name: Assert federated scoped token is scoped to fedproject
+          ansible.builtin.assert:
+            that:
+              - _fed_scoped_auth.json.token.project.name == 'fedproject'
+              - _fed_scoped_auth.json.token.user.name == 'federated-alice'

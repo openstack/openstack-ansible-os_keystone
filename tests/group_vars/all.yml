@@ -1,0 +1,61 @@
+---
+# Copyright 2026, Cleura AB
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+install_method: source
+venv_tag: untagged
+venv_wheel_build_enable: false
+requirements_git_url: "https://releases.openstack.org/constraints/upper/{{ requirements_git_install_branch | default('master') }}"
+is_metal: true
+resolvconf_enabled: false
+haproxy_target_hosts: []
+
+internal_lb_vip_address: "{{ groups['keystone_all'][0] }}"
+external_lb_vip_address: "{{ groups['keystone_all'][0] }}"
+
+keystone_galera_address: "{{ groups['shared_infra_all'][0] }}"
+keystone_memcached_servers: "{{ groups['shared_infra_all'][0] }}:11211"
+
+keystone_db_setup_host: "{{ groups['shared_infra_all'][0] }}"
+openstack_db_setup_python_interpreter: "/usr/bin/python3"
+openstack_service_setup_host: "{{ groups['keystone_all'][0] }}"
+openstack_service_setup_host_python_interpreter: "/openstack/venvs/keystone-{{ venv_tag }}/bin/python"
+openstack_pki_setup_host: "{{ groups['keystone_all'][0] }}"
+openstack_ssh_keypairs_setup_host: "{{ groups['keystone_all'][0] }}"
+
+keystone_messaging_enabled: false
+keystone_oslomsg_rpc_configure: false
+keystone_oslomsg_notify_configure: false
+
+keystone_auth_admin_password: "secret_admin_password"
+keystone_container_mysql_password: "secret_mysql_password"
+keystone_oslomsg_rpc_password: "secret_rpc_password"
+keystone_oslomsg_notify_password: "secret_notify_password"
+keystone_rabbitmq_password: "secret_rabbit_password"
+
+openrc_os_password: "{{ keystone_auth_admin_password }}"
+openrc_os_auth_url: "http://{{ internal_lb_vip_address }}:5000"
+
+openstack_ssh_signing_key: "Openstack-SSH-Signing-Key"
+openstack_ssh_keypairs_authorities:
+  - name: "Openstack-SSH-Signing-Key"
+
+keystone_ssh_keypairs:
+  - name: "{{ openstack_ssh_signing_key }}"
+  - name: "keystone-{{ inventory_hostname }}"
+    cert:
+      signed_by: "{{ openstack_ssh_signing_key }}"
+      principals: "{{ keystone_ssh_key_principals | default('keystone') }}"
+      valid_from: "{{ keystone_ssh_key_valid_from | default('always') }}"
+      valid_to: "{{ keystone_ssh_key_valid_to | default('forever') }}"
